@@ -274,11 +274,12 @@ pub fn App.stage_enter(mut a: App, play: web.api.PlayInfo, media: web.api.MediaI
     let local = web.tracks.local(play.subtitles, media.subtitles)
     let videos: Vec<core.TorrentFile> = []
     if a.route is .Watch { .. } { for f in play.files { if web.release.is_video_file(f.path) { videos.push(f.clone()) } } }
+    let audio_langs: Vec<str> = if hears.is_empty() { ["en"] } else { hears.clone() }
     a.stage = Stage {
         on: true, n, id: play.id.clone(), file: play.video.index, url: play.video.url.clone(), media: media.clone(),
         videos: in_order(move videos, { f => f.path.clone() }, "en"),
         start, last_time: start, resumed, resumed_until: now + RESUMED_MS, held,
-        audio: web.plan.starting_audio(media, hears),
+        audio: web.plan.starting_audio(media, audio_langs),
         subtitles: web.tracks.Subtitles.new(move local, p.subtitles ?? ""),
         style: p.style, remaining: p.show_remaining, awake_until: now + AWAKE_MS,
     }

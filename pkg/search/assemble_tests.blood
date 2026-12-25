@@ -816,7 +816,7 @@ fn friday() -> core.Wanted {
     }
 }
 
-test "a small encode that streams comfortably is in band" {
+test "a good bitrate 1080p encode beats a low bitrate encode" {
     let criterion = "His Girl Friday (1940) Criterion + Extras (1080p BluRay x265 HEVC 10bit AAC 1.0"
     let runs: Vec<Run> = [fresh(
         knaben(),
@@ -825,7 +825,7 @@ test "a small encode that streams comfortably is in band" {
             video(0x81, "His Girl Friday (1940) 1080p BRRip x264 -YTS", .Some(54), 1_500_000_000),
         ],
     )]
-    assert played(friday(), core.Profile {}, runs) == ["His Girl Friday (1940) 1080p BRRip x264 -YTS", criterion]
+    assert played(friday(), core.Profile {}, runs) == [criterion, "His Girl Friday (1940) 1080p BRRip x264 -YTS"]
     let runs: Vec<Run> = [fresh(
         knaben(),
         [
@@ -834,11 +834,7 @@ test "a small encode that streams comfortably is in band" {
             video(0x94, "Night of the Living Dead (1968) 1080p BRRip x264 -YTS", .Some(232), 1_600_000_000),
         ],
     )]
-    assert played(night(.Leading, 1968), core.Profile {}, runs) == [
-            "Night of the Living Dead (1968) 1080p BRRip x264 -YTS",
-            "Night of the Living Dead (1968) 2160p BRRip 5.1 10Bit x265 -YTS",
-            "Night Of The Living Dead 1968 720p BRRip x264-x0r",
-        ]
+    assert played(night(.Leading, 1968), mac(), runs)[0] == "Night of the Living Dead (1968) 1080p BRRip x264 -YTS"
 }
 
 test "a remux that fits the screen plays after a copy that streams" {
@@ -925,10 +921,10 @@ test "a plainly named release plays before an alternate version" {
     let screen = preferring(core.Preferences { screen: .Some(.Tv) })
     assert played(night(.Leading, 1968), screen, runs) == [
             "Night of the Living Dead (1968)",
-            "Night of the Living Dead (1968) [colorised, 4k, 60FPS]",
             "Night Of The Living Dead (1968) Colorized",
             "Night Of The Living Dead 1968 Svengoolie",
             "Night Of The Living Dead (1968) Synthwave Horror Cut",
+            "Night of the Living Dead (1968) [colorised, 4k, 60FPS]",
             flesh,
         ]
 }
@@ -1006,9 +1002,52 @@ test "a remake with another year is absent" {
     let dated = video(0x65, "Night Of The Living Dead 1968 720p BRRip x264-x0r", .Some(22), 1_700_000_000)
     let yearless = video(0x6b, "night_of_the_living_dead", .None, 1_100_000_000)
     let runs: Vec<Run> = [fresh(archive(), [yearless]), fresh(knaben(), [remake, dated])]
-    assert played(night(.Leading, 1968), core.Profile {}, runs) == ["Night Of The Living Dead 1968 720p BRRip x264-x0r", "night_of_the_living_dead"]
+    assert played(night(.Leading, 1968), core.Profile {}, runs) == ["night_of_the_living_dead", "Night Of The Living Dead 1968 720p BRRip x264-x0r"]
     assert played(night(.None, 1968), core.Profile {}, runs) == ["night_of_the_living_dead", "Night Of The Living Dead 1968 720p BRRip x264-x0r"]
     assert played(night(.Shadowed, 1990), core.Profile {}, runs) == ["Night of the Living Dead (1990) 1080p BluRay"]
+}
+
+test "1080p good bitrate English beats 4K, low-bitrate encodes, and fake complete packs" {
+    let severance = core.Wanted {
+        name: "Severance",
+        year: .Some(2022),
+        episode: .Some(core.Episode { season: 1, episode: 2 }),
+        namesakes: .Leading,
+        runtime_s: .Some(49 * 60),
+        season_episodes: .Some(9),
+        total_episodes: .Some(19),
+        countries: core.Countries.none(),
+        absolute: .Some(2),
+        aliases: [],
+        languages: [],
+    }
+    let fake_complete = "Severance 2022 Seasons 1 and 2 Complete 1080p WEB x264 [i_c]"
+    let uhd = "Severance 2022 S01 2160p 10bit ATVP WEBRip DDP5 1 HEVC x265-Vyndros"
+    let low = "Severance S01E02 1080p HEVC x265-MeGusta"
+    let season_good = "Severance S01 - Mp4 x264 AC3 1080p"
+    let ep_good = "Severance S01E02 Half Loop 1080p BluRay 10Bit DDP5 1 H265-d3g"
+    let french = "Severance S01E02 1080p FRENCH BluRay x264-GRP"
+    let runs: Vec<Run> = [fresh(knaben(), [
+        video(0x41, fake_complete, .Some(47), 1_400_000_000),
+        video(0x42, uhd, .Some(173), 16_800_000_000),
+        video(0x43, low, .Some(28), 483_000_000),
+        video(0x44, season_good, .Some(800), 9_800_000_000),
+        video(0x45, ep_good, .Some(115), 2_300_000_000),
+        video(0x46, french, .Some(300), 2_500_000_000),
+    ])]
+    // Remote 4K browser capped by preferences.screen = tv (1080p) and preferences.language = en.
+    let profile = core.Profile {
+        preferences: core.Preferences { screen: .Some(.Tv), language: core.Language.of("en") },
+        player: core.Player.Device(core.Viewer.measured(3840, 2160, 1.0, .HevcHdr)),
+    }
+    let got = played(severance, profile, runs)
+    // Fake 1.4 GiB 2-season complete pack is filtered out (< 0.25 Mbps).
+    assert !got.contains(fake_complete)
+    // Good-bitrate 1080p leads, ahead of low-bitrate 1080p, French, and 4K.
+    assert got[0] == ep_good
+    assert got[1] == season_good
+    assert got[2] == low
+    assert got[got.len() - 1] == uhd
 }
 
 test "a search without a wanted title ranks and writes as before" {

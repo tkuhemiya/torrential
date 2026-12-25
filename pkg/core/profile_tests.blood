@@ -58,6 +58,10 @@ test "another device ranks for its own screen, a browser for what it decodes, an
     assert ranks(Profile { detected: .Some(mac()), player: h264 }) == "1080p detected, h264 viewer"
     assert ranks(Profile { detected: .Some(mac()), preferences: tv, player: phone }) == "720p viewer, hevc viewer"
     assert ranks(Profile { detected: .Some(mac()), player: screen }) == "2160p viewer, hevc-hdr viewer"
+    // A 1080p preference caps a 4K remote browser to 1080p while letting a 720p phone keep 720p.
+    let hd = Preferences { screen: .Some(.Tv) }
+    assert ranks(Profile { detected: .Some(server()), preferences: hd.clone(), player: screen }) == "1080p override, hevc-hdr viewer"
+    assert ranks(Profile { detected: .Some(server()), preferences: hd, player: phone }) == "720p viewer, hevc viewer"
 }
 
 test "a profile describes what ranking used and what overrode it" {

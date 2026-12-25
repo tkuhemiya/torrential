@@ -70,6 +70,8 @@ pub struct Wanted {
     pub runtime_s: Option<u64> = .None
     /// Episodes in the wanted episode's season, to size a season pack per episode.
     pub season_episodes: Option<u32>
+    /// Total episodes across regular seasons, to size a complete-series pack per episode.
+    @core.Wire(omit_empty: true) pub total_episodes: Option<u32> = .None
     /// The countries the title is from, whose codes tell its releases from a namesake's.
     pub countries: Countries = Countries.none()
     /// The wanted episode's number counted from the series' first episode on, as `absolute` gives it. None
@@ -89,6 +91,13 @@ pub struct Wanted {
 /// `namesakes` are the titles of its kind that share its name, in the catalog's order.
 pub fn Wanted.of(details: TitleDetails, namesakes: [TitleCard], episode: Option<Episode>) -> Wanted fails { Error } {
     let season_episodes = season_episodes(details, episode)?
+    let total_episodes: Option<u32> = if details.card.kind == TitleKind.Series {
+        let sum: u32 = 0
+        for s in details.seasons { if s.number > 0 { sum += s.episodes.len().to_u32() } }
+        if sum > 0 { .Some(sum) } else { .None }
+    } else {
+        .None
+    }
     let shared = false
     for other in namesakes { if other.id != details.card.id { shared = true } }
     Wanted {
@@ -98,6 +107,7 @@ pub fn Wanted.of(details: TitleDetails, namesakes: [TitleCard], episode: Option<
         namesakes: if !shared { .None } else if namesakes[0].id == details.card.id { .Leading } else { .Shadowed },
         runtime_s: match details.runtime_min { .Some(m) => .Some(m.to_u64() * 60), .None => .None },
         season_episodes,
+        total_episodes,
         countries: details.countries,
         absolute: match episode { .Some(e) => absolute(details, e), .None => .None },
     }

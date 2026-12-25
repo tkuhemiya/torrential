@@ -23,6 +23,8 @@ pub struct Track {
     pub tag: Option<str>
     /// Online tracks made for this exact file fit its timing. Tracks of the torrent always do.
     pub exact: bool
+    /// True for forced/signs-only subtitle tracks, ranked after full tracks of the same language.
+    pub forced: bool = false
     /// None for picture subtitles, which cannot be drawn as text.
     pub source: Option<Source>
 }
@@ -39,7 +41,7 @@ pub fn local(files: Vec<web.api.Streamed>, embedded: Vec<web.api.SubtitleTrack>)
             key: web.text.glue(["file:", web.text.whole(f.index.to_u64())]),
             label: match language { .Some(l) => web.language.name(l), .None => name.clone() },
             detail: if language.is_some() { name } else { "A file in this torrent" },
-            language: language.clone(), tag: language, exact: true, source: .Some(.File { index: f.index }),
+            language: language.clone(), tag: language, exact: true, forced: std.text.contains(core.text.lower(f.path), "forced"), source: .Some(.File { index: f.index }),
         })
     }
     for t in embedded {
@@ -52,7 +54,7 @@ pub fn local(files: Vec<web.api.Streamed>, embedded: Vec<web.api.SubtitleTrack>)
             key: web.text.glue(["embedded:", web.text.whole(t.stream.to_u64())]),
             label: match named { .Some(n) => n, .None => match t.title { .Some(n) => n.clone(), .None => web.text.glue(["Track ", web.text.whole(t.stream.to_u64())]) } },
             detail: if t.text { notes } else { "Picture subtitles, not shown here" },
-            language, tag: t.language.clone(), exact: true,
+            language, tag: t.language.clone(), exact: true, forced: t.forced,
             source: if t.text { .Some(.Embedded { stream: t.stream }) } else { .None },
         })
     }
@@ -95,6 +97,7 @@ pub fn upgrade(showing: Option<Track>, picked: str, found: Vec<Track>) -> Option
 
 fn best_in(tracks: Vec<Track>, languages: Vec<str>) -> Option<Track> {
     for l in languages {
+        for t in tracks { if t.source.is_some() && !t.forced && t.language is .Some(own) && own == l { return .Some(t.clone()) } }
         for t in tracks { if t.source.is_some() && t.language is .Some(own) && own == l { return .Some(t.clone()) } }
     }
     .None

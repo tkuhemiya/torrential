@@ -197,10 +197,16 @@ pub struct Profile {
     pub player: Player = .External
 }
 
-/// The resolution ranking aims for: another device's screen, else the preferred screen's, else the detected
-/// display's, else the screen a browser here measured.
+/// The resolution ranking aims for: another device's screen (capped by `preferences.screen` when set), else the
+/// preferred screen's, else the detected display's, else the screen a browser here measured.
 pub fn Profile.screen(p: Profile) -> Option<ScreenSetting> {
-    if p.player.screen() is .Some(value) { return .Some(ScreenSetting { value, source: .Viewer }) }
+    if p.player.screen() is .Some(value) {
+        if p.preferences.screen is .Some(s) {
+            let cap = s.target()
+            if value > cap { return .Some(ScreenSetting { value: cap, source: .Override }) }
+        }
+        return .Some(ScreenSetting { value, source: .Viewer })
+    }
     if p.preferences.screen is .Some(s) { return .Some(ScreenSetting { value: s.target(), source: .Override }) }
     if p.display() is .Some(d) { return .Some(ScreenSetting { value: d.target(), source: .Detected }) }
     match p.player.measured() { .Some(value) => .Some(ScreenSetting { value, source: .Viewer }), .None => .None }
