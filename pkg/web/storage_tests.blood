@@ -21,10 +21,22 @@ test "what an older version stored still counts" {
     provide { web.js.Js.Fake } {
         assert preferences_of("") == Preferences {}
         assert preferences_of("[1") == Preferences {}
+        assert preferences_of("{\"subtitles\":null}").subtitles.is_none()
         let p = preferences_of("{\"volume\":0.4,\"speed\":\"x\",\"subtitles\":\"nl\",\"gone\":[1],\"subtitleStyle\":{\"backing\":\"box\"}}")
         assert p == Preferences { volume: 0.4, subtitles: .Some("nl"), style: SubtitleStyle { backing: .Box } }
         assert preferences_of(p.wire()) == p
         assert preferences_of(std.json.encode(p)) == p
+    }
+}
+
+test "chosen source per title reads and writes" {
+    provide { web.js.Js.Fake } {
+        let picked = ChosenSource { id: "aaaa", name: "Severance S01 1080p", span: .Some("s1") }
+        let json = picked.wire()
+        let r = web.wire.Reader.of(json)
+        assert chosen_of(r, 0) == .Some(picked)
+        let r2 = web.wire.Reader.of("{\"id\":\"bbbb\",\"name\":\"Dune 1080p\"}")
+        assert chosen_of(r2, 0) == .Some(ChosenSource { id: "bbbb", name: "Dune 1080p", span: .None })
     }
 }
 

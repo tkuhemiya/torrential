@@ -301,7 +301,8 @@ fn continue_card(a: App, item: core.Continue) -> web.dom.Node needs { Page } {
     if item.episode is .Some(e) && e.thumbnail {
         shown = picture(a, web.api.art_url(id, .Thumbnail(e.episode)), "absolute inset-0 size-full object-cover", shown)
     }
-    box("li", "snap-start", [link(web.route.play(item.video.text(), .None), "group/card block rounded-lg tv:focus:outline-none", [
+    let season: Option<u32> = match item.episode { .Some(e) => .Some(e.episode.season), .None => .None }
+    box("li", "snap-start", [link(web.route.title(id, season, .None), "group/card block rounded-lg tv:focus:outline-none", [
         set("aria-label", web.text.joined([.Some(item.title.name.clone()), .Some(what.clone()), .Some(left.clone())], ", ")),
     ], [div("flex flex-col gap-2.5 $GROWS", [
         div("relative aspect-video overflow-hidden rounded-lg bg-raised outline-1 -outline-offset-1 outline-white/10 group-hover/card:outline-white/30", [

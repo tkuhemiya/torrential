@@ -15,6 +15,18 @@ pub enum TitleMsg {
     Season,
     /// Opens or closes the list of sources.
     Sources,
+    /// Opens the list of sources (optionally for a specific episode) and scrolls to it.
+    OpenSources { video: Option<str> },
+    /// Selects (or deselects) a source to use for this title.
+    SelectSource { id: str, name: str, span: Option<str> },
+    /// Clears the manually selected source, returning to automatic selection.
+    ClearSource,
+    /// Starts a download of a film, episode, or whole source torrent.
+    Download { key: str, video: str, source: Option<str>, whole: bool, span: Option<str> },
+    /// Sends the download request once browser decoder info is ready.
+    DownloadReady { key: str, video: str, source: Option<str>, whole: bool, span: Option<str> },
+    /// The engine answered a download request.
+    Downloaded { key: str, visit: u32 },
     /// The list a link opened has its first sources, and the page scrolls to it.
     Reveal,
 }
@@ -28,6 +40,12 @@ pub struct TitleView {
     /// The place of the season that shows, and the episode Play plays.
     season: Option<u64> = .None
     next: str = ""
+    /// The source selected for this title, persisted in localStorage.
+    selected: Option<web.storage.ChosenSource> = .None
+    /// Keys of in-flight download requests (`video:...` or `source:...`).
+    downloading: Vec<str> = []
+    /// Last download failure, if any.
+    download_error: Option<web.api.Error> = .None
 }
 
 /// Asks the engine about a title.
@@ -57,9 +75,10 @@ fn App.title_name(a: App) needs { Page } {
 }
 
 fn App.title_mounted(mut a: App) needs { Page } {
-    a.title = TitleView {}
+    let id = a.title_id()
+    a.title = TitleView { selected: web.storage.chosen_source(id) }
     a.title_name()
-    a.title_ask(a.title_id())
+    a.title_ask(id)
 }
 
 /// The place of the season to show, and the episode or film Play plays. None until the title is known.
@@ -79,7 +98,10 @@ fn App.title_settle(mut a: App) needs { Page } {
     let listed: str = match sources { .Some(s) => s.clone(), .None => next.clone() }
     if listed != a.title.listed {
         a.stream_drop(.Title)
-        a.title = TitleView { listed: listed.clone(), open: sources.is_some(), reveal: sources.is_some() }
+        let selected = a.title.selected.clone()
+        let downloading = a.title.downloading.clone()
+        let download_error = a.title.download_error.clone()
+        a.title = TitleView { listed: listed.clone(), open: sources.is_some(), reveal: sources.is_some(), selected, downloading, download_error }
         if a.title.open { a.tvs_find() }
     }
     a.title.season = shown
@@ -118,6 +140,48 @@ fn App.title_heard(mut a: App, move m: TitleMsg, ev: web.js.Val, reply: web.api.
         .Sources => {
             a.title.open = !a.title.open
             if a.title.open { a.tvs_find() }
+        }
+        .OpenSources { video } => {
+            if video is .Some(v) && !v.is_empty() && v != a.title.listed {
+                if a.route is .Title { id, season, .. } {
+                    navigate(mut a, web.route.title(id, season, .Some(v)), true)
+                    return
+                }
+            }
+            a.title.open = true
+            a.tvs_find()
+            a.then(.Title(.Reveal))
+        }
+        .SelectSource { id, name, span } => {
+            let same = match a.title.selected { .Some(c) => c.id == id, .None => false }
+            let next: Option<web.storage.ChosenSource> = if same { .None } else { .Some(web.storage.ChosenSource { id, name, span }) }
+            a.title.selected = next.clone()
+            web.storage.save_chosen_source(a.title_id(), next)
+        }
+        .ClearSource => {
+            a.title.selected = .None
+            web.storage.save_chosen_source(a.title_id(), .None)
+        }
+        .Download { key, video, source, whole, span } => {
+            if a.title.downloading.contains(key) { return }
+            a.title.downloading.push(key.clone())
+            a.title.download_error = .None
+            a.when_decoding_known(.Title(.DownloadReady { key, video, source, whole, span }))
+        }
+        .DownloadReady { key, video, source, whole, span } => {
+            let body = (web.api.TitleDownload { video, source, whole, span, viewer: .Some(a.viewer()) }).wire()
+            let _ = a.ask_on("/api/title/download", body, .Title(.Downloaded { key, visit: a.scope }))
+        }
+        .Downloaded { key, visit } => {
+            if visit != a.scope { return }
+            a.title.downloading.retain { k => k != key }
+            match (try reply.read<web.api.TitleDownloaded>()) {
+                .Ok(done) => {
+                    a.jobs.put(done.job)
+                    a.title_ask(a.title_id())
+                }
+                .Err(error) => a.title.download_error = .Some(error),
+            }
         }
         .Reveal => {
             a.quiet = true
@@ -202,7 +266,7 @@ fn backdrop(a: App, page: core.TitlePage) -> web.dom.Node needs { Page } {
 fn title_view(a: App, id: str) -> web.dom.Node needs { Page } {
     let page = a.kept.pages.get(id)
     let shown = match page {
-        .Some(_) => part("main", "page", .Details, a.turn, a.pictures.turn),
+        .Some(_) => part("main", "page", .Details, a.turn + a.jobs.turn, a.pictures.turn),
         .None => match a.kept.error {
             .Some(error) => box("main", "flex max-w-[60ch] flex-col items-start gap-2 pt-[min(8vh,--spacing(16))]", [
                 say("h1", "text-lg font-medium text-ink", "This title cannot be shown"),
@@ -219,28 +283,149 @@ fn title_view(a: App, id: str) -> web.dom.Node needs { Page } {
     ])
 }
 
+/// The selected source ID when it covers `episode` (or the film when `episode` is None).
+fn effective_source(a: App, episode: Option<core.Episode>) -> Option<str> {
+    let chosen = match a.title.selected { .Some(c) => c, .None => return .None }
+    if episode.is_none() { return .Some(chosen.id.clone()) }
+    match chosen.span {
+        .Some(text) => match core.Span.of_text(text) {
+            .Some(span) => if span.covers(episode) { .Some(chosen.id.clone()) } else { .None },
+            .None => .Some(chosen.id.clone()),
+        },
+        .None => .Some(chosen.id.clone()),
+    }
+}
+
+/// The live download matching `release`, if any.
+fn source_job(a: App, release: core.Release) -> Option<core.Job> {
+    let id = release.id.text()
+    for j in a.jobs.all {
+        if j.id.hex() == id { return .Some(j.clone()) }
+        if j.title is .Some(link) && link.release == .Some(release.id) { return .Some(j.clone()) }
+    }
+    .None
+}
+
+/// Whether `selection` has explicitly picked a file matching `episode`.
+fn selection_has_episode(selection: core.Selection, episode: core.Episode) -> bool {
+    match selection {
+        .All => true,
+        .Patterns(pats) => {
+            let s = core.text.two(episode.season.to_u64())
+            let e = core.text.two(episode.episode.to_u64())
+            let se = web.text.glue(["s", s, "e", e])
+            let xe = web.text.glue(["${episode.season}", "x", e])
+            for p in pats {
+                let lower = core.text.ascii_lower(p)
+                if std.text.contains(lower, se) || std.text.contains(lower, xe) { return true }
+            }
+            false
+        }
+    }
+}
+
+/// A live download covering `title_id` and `episode` (or the film when `episode` is None).
+fn video_job(a: App, title_id: core.TitleId, episode: Option<core.Episode>, preferred: Option<str>) -> Option<core.Job> {
+    if preferred is .Some(src) {
+        for j in a.jobs.all {
+            let matches_src = j.id.hex() == src || (j.title is .Some(link) && match link.release { .Some(r) => r.text() == src, .None => false })
+            if !matches_src { continue }
+            match episode {
+                .None => return .Some(j.clone()),
+                .Some(e) => if selection_has_episode(j.selection, e) { return .Some(j.clone()) },
+            }
+        }
+        return .None
+    }
+    for j in a.jobs.all {
+        if j.title is .Some(link) && link.title == title_id && link.span.covers(episode) {
+            match episode {
+                .None => return .Some(j.clone()),
+                .Some(e) => if link.span == core.Span.Episode(e) || selection_has_episode(j.selection, e) { return .Some(j.clone()) },
+            }
+        }
+    }
+    .None
+}
+
+/// A compact label for a source name (title/group + key tags).
+fn short_source_label(raw: str) -> str {
+    let r = web.release.readable(raw)
+    let q = core.Quality.parse(raw)
+    let res: Option<str> = match q.resolution { .Some(p) => .Some(web.release.resolution(p)), .None => .None }
+    let codec: Option<str> = match q.codec { .Some(c) => .Some(codec_name(c)), .None => .None }
+    let meta = web.text.joined([res, codec], " ")
+    let base = if r.title.is_empty() { raw.clone() } else { r.title }
+    if meta.is_empty() { base } else { web.text.glue([base, " · ", meta]) }
+}
+
+/// Download button or live progress link for a film, episode, or source.
+fn download_control(a: App, key: str, video: str, source: Option<str>, whole: bool, span: Option<str>, job: Option<core.Job>, size: Size, label: str) -> web.dom.Node needs { Page } {
+    if a.title.downloading.contains(key) {
+        return press(button_class(.Secondary, size), .Idle, [disabled(true)], [spinner("size-3.5 text-soft"), txt("Starting")])
+    }
+    if job is .Some(j) {
+        if j.status is .Done { .. } {
+            if !whole || j.selection is .All {
+                return link("/downloads", web.text.glue([button_class(.Quiet, size), " text-action"]), [set("title", "View in Downloads")], [
+                    svg(web.icon.CHECK_16, "size-4 fill-action"),
+                    txt("Downloaded"),
+                ])
+            }
+        } else if is_active(j) {
+            let pct = match share(j.progress) { .Some(f) => web.format.percent(f), .None => state_word(j.status) }
+            return link("/downloads", web.text.glue([button_class(.Quiet, size), " text-action tabular-nums"]), [set("title", "View download progress")], [
+                txt(pct),
+            ])
+        }
+    }
+    let words = if whole && job is .Some(j) && j.status is .Done { .. } && !(j.selection is .All) { "Download all" } else { label.clone() }
+    press(button_class(.Secondary, size), .Title(.Download { key: key.clone(), video: video.clone(), source: source.clone(), whole, span: span.clone() }), [set("title", if whole { "Download this source to the server" } else { "Download to the server" })], [
+        svg(web.icon.ARROW_DOWN_16, "size-4 fill-soft"),
+        txt(words),
+    ])
+}
+
 pub fn details_view(a: App) -> web.dom.Node needs { Page } {
     let page = match a.kept.pages.get(a.title_id()) { .Some(p) => p, .None => return box("main", "", []) }
     let d = page.details
     let id = d.card.id.text()
     let primary = primary_of(page)
     let named = say("span", "text-4xl font-semibold tracking-tight text-balance text-ink sm:text-5xl", d.card.name)
+    let series = d.card.kind == core.TitleKind.Series
     let play: Vec<web.dom.Node> = match primary {
-        .Some(p) => [
-            link(web.route.play(p.video, .None), button_class(.Primary, .Large), [], [
-                svg(web.icon.PLAY_16, "size-4 fill-paper"),
-                txt(p.label),
-                if p.left.is_empty() { none() } else { say("span", "font-normal text-paper/65 tabular-nums", p.left) },
-            ]),
-            cast_button(a, .Page, "page", "Play on TV", web.api.CastStart { video: .Some(p.video.clone()) }),
-        ],
-        .None => [say("p", "text-sm text-pencil", "No episode has aired yet."), none()],
+        .Some(p) => {
+            let eff = effective_source(a, p.episode)
+            let dl_key = web.text.glue(["video:", p.video])
+            let job = video_job(a, d.card.id, p.episode, eff)
+            [
+                link(web.route.play(p.video, eff), button_class(.Primary, .Large), [], [
+                    svg(web.icon.PLAY_16, "size-4 fill-paper"),
+                    txt(p.label),
+                    if p.left.is_empty() { none() } else { say("span", "font-normal text-paper/65 tabular-nums", p.left) },
+                ]),
+                cast_button(a, .Page, "page", "Play on TV", web.api.CastStart { video: .Some(p.video.clone()), source: eff.clone() }),
+                if series { none() } else { download_control(a, dl_key, p.video, eff, false, .None, job, .Large, "Download") },
+            ]
+        },
+        .None => [say("p", "text-sm text-pencil", "No episode has aired yet."), none(), none()],
     }
     play.push(press(button_class(.Secondary, .Large), .Title(.Save), [set("aria-pressed", word(page.saved))], [
         svg(web.icon.BOOKMARK_16, if page.saved { "size-4 fill-action" } else { "size-4 fill-soft" }),
         txt(if page.saved { "Saved" } else { "Save" }),
     ]))
-    let series = d.card.kind == core.TitleKind.Series
+    let film_source = if !series && a.title.selected is .Some(chosen) {
+        div("flex flex-wrap items-center gap-2 pt-1", [
+            press(web.text.glue([button_class(.Secondary, .Small), " text-action"]), .Title(.OpenSources { video: .None }), [set("title", chosen.name)], [
+                say("span", "truncate", web.text.glue(["Source: ", short_source_label(chosen.name)])),
+            ]),
+            press(button_class(.Quiet, .Small), .Title(.ClearSource), [set("aria-label", "Use automatic source"), set("title", "Use automatic source")], [
+                svg(web.icon.X_MARK_16, "size-4 fill-pencil"),
+            ]),
+        ])
+    } else {
+        none()
+    }
     box("main", "flex flex-col gap-12 pt-[min(24vh,--spacing(52))]", [
         box("section", "flex max-w-xl flex-col gap-5", [
             box("h1", "flex min-h-24 items-end sm:min-h-32", [if d.art.logo { logo(a, web.api.art_url(id, .Logo), d.card.name, named) } else { named }]),
@@ -248,6 +433,8 @@ pub fn details_view(a: App) -> web.dom.Node needs { Page } {
             match d.synopsis { .Some(s) => if s.is_empty() { none() } else { say("p", "max-w-[60ch] text-base text-pretty text-soft", s) }, .None => none() },
             if d.cast.is_empty() { none() } else { say("p", "text-sm text-pretty text-pencil", web.text.glue(["Starring ", web.format.list(d.cast)])) },
             div("flex flex-wrap items-center gap-2 pt-1", play),
+            film_source,
+            match a.title.download_error { .Some(err) => complaint(err, "text-sm text-pretty text-error"), .None => none() },
         ]),
         if a.title.listed.is_empty() { none() } else { sources_view(a, page, series).keyed(a.title.listed) },
         if series { episodes_view(a, page) } else { none() },
@@ -281,11 +468,26 @@ fn sources_view(a: App, page: core.TitlePage, series: bool) -> web.dom.Node need
         for i in 0..found.len() {
             let r = found[i]
             let id = r.id.text()
-            let action = if !a.casts.list.tvs.is_empty() && web.release.is_video(r) {
+            let is_selected = match a.title.selected { .Some(c) => c.id == id, .None => false }
+            let span_text: Option<str> = match r.span { .Some(s) => .Some(s.text()), .None => .None }
+            let dl_key = web.text.glue(["source:", id])
+            let job = source_job(a, r)
+            let select_btn = if is_selected {
+                press(web.text.glue([button_class(.Secondary, .Medium), " text-action"]), .Title(.SelectSource { id: id.clone(), name: r.name.clone(), span: span_text.clone() }), [
+                    set("aria-pressed", "true"), set("title", "Selected source (click to clear)"),
+                ], [svg(web.icon.CHECK_16, "size-4 fill-action"), txt("Selected")])
+            } else {
+                press(button_class(.Quiet, .Medium), .Title(.SelectSource { id: id.clone(), name: r.name.clone(), span: span_text.clone() }), [
+                    set("aria-pressed", "false"), set("title", "Use this source for episodes and Play"),
+                ], [txt("Select")])
+            }
+            let dl_btn = download_control(a, dl_key, video.clone(), .Some(id.clone()), true, span_text, job, .Medium, "Download")
+            let cast_btn = if !a.casts.list.tvs.is_empty() && web.release.is_video(r) {
                 cast_button(a, .Row, id, web.text.glue(["Play ", web.release.readable(r.name).title, " on TV"]), web.api.CastStart { video: .Some(video.clone()), source: .Some(id.clone()) })
             } else {
                 none()
             }
+            let action = div("flex shrink-0 items-center gap-1 whitespace-nowrap", [select_btn, dl_btn, cast_btn])
             items.push(result_row(r, Row {
                 href: web.route.play(video, .Some(id.clone())),
                 pick: items.is_empty(),
@@ -347,7 +549,60 @@ pub fn episode_part(a: App, i: u64) -> web.dom.Node needs { Page } {
     let watched: Option<core.Watched> = .None
     for w in page.watched { if w.video == video { watched = .Some(w.clone()) } }
     let text = video.text()
-    episode_row(a, page.details.card.id.text(), e, text, watched, text == a.title.next)
+    let tid = video.title.clone()
+    episode_row(a, tid, e, text, watched, text == a.title.next)
+}
+
+/// The button beside the Episodes heading that shows which source episodes use and opens Sources to pick one.
+fn season_source_button(a: App, page: core.TitlePage, season: core.Season) -> web.dom.Node needs { Page } {
+    let first_aired: Option<str> = .None
+    for e in season.episodes {
+        if e.has_aired {
+            first_aired = .Some((core.VideoRef { title: page.details.card.id.clone(), episode: .Some(e.episode) }).text())
+            break
+        }
+    }
+    let open_video: Option<str> = if a.title.listed.is_empty() { first_aired } else { .None }
+    if a.title.selected is .Some(chosen) {
+        let label = web.text.glue(["Source: ", short_source_label(chosen.name)])
+        return div("flex min-w-0 items-center gap-1", [
+            press(web.text.glue([button_class(.Secondary, .Medium), " min-w-0 text-action"]), .Title(.OpenSources { video: open_video }), [
+                set("title", chosen.name), style("max-width", "20rem"),
+            ], [say("span", "truncate", label)]),
+            press(button_class(.Quiet, .Small), .Title(.ClearSource), [set("aria-label", "Use automatic source"), set("title", "Use automatic source")], [
+                svg(web.icon.X_MARK_16, "size-4 fill-pencil"),
+            ]),
+        ])
+    }
+    let season_dl: Option<core.Job> = .None
+    for j in a.jobs.all {
+        if j.title is .Some(link) && link.title == page.details.card.id {
+            let covers = match link.span {
+                .Complete => true,
+                .Season(n) => n == season.number,
+                .Seasons { first, last } => season.number >= first && season.number <= last,
+                .Episode(e) => e.season == season.number,
+                .Film => false,
+            }
+            if covers {
+                season_dl = .Some(j.clone())
+                break
+            }
+        }
+    }
+    match season_dl {
+        .Some(j) => {
+            let raw = match j.name { .Some(n) => n.clone(), .None => j.id.hex()[0..SHORT_ID].clone() }
+            let label = web.text.glue(["Source: ", short_source_label(raw)])
+            press(web.text.glue([button_class(.Secondary, .Medium), " min-w-0"]), .Title(.OpenSources { video: open_video }), [
+                set("title", web.text.glue([raw, " · Click to choose another source"])), style("max-width", "20rem"),
+            ], [say("span", "truncate", label)])
+        }
+        .None => press(button_class(.Secondary, .Medium), .Title(.OpenSources { video: open_video }), [set("title", "Choose a source for episodes")], [
+            svg(web.icon.SQUARE_3_STACK_3_D_20, "size-4 fill-soft"),
+            txt("Source: Auto"),
+        ]),
+    }
 }
 
 /// A series' episodes, one season at a time.
@@ -361,11 +616,14 @@ fn episodes_view(a: App, page: core.TitlePage) -> web.dom.Node needs { Page } {
         let e = shown.episodes[i]
         let video = core.VideoRef { title: page.details.card.id.clone(), episode: .Some(e.episode) }
         let looks = if e.thumbnail { a.pictures.look(web.api.art_url(id, .Thumbnail(e.episode))) } else { 0 }
-        rows.push(part("li", video.text(), .Episode { i }, a.turn, looks))
+        rows.push(part("li", video.text(), .Episode { i }, a.turn + a.jobs.turn, looks))
     }
     el("section", "flex flex-col gap-3", [set("aria-labelledby", "episodes")], [
-        div("flex items-center justify-between gap-4", [
-            el("h2", "text-lg font-medium text-ink", [set("id", "episodes")], [txt("Episodes")]),
+        div("flex flex-wrap items-center justify-between gap-3", [
+            div("flex min-w-0 flex-wrap items-center gap-3", [
+                el("h2", "text-lg font-medium text-ink", [set("id", "episodes")], [txt("Episodes")]),
+                season_source_button(a, page, shown),
+            ]),
             div("inline-grid grid-cols-[1fr_--spacing(8)] text-ink", [
                 el("select", "col-span-full row-start-1 appearance-none rounded-lg bg-raised py-2 pr-8 pl-3 text-base font-medium [color-scheme:dark] inset-ring inset-ring-white/10 hover:bg-white/10 focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-action sm:py-1.5 sm:text-sm pointer-coarse:min-h-11 tv:focus:outline-[0.1875rem] tv:focus:outline-ink", [
                     set("name", "season"), set("aria-label", "Season"), holds("${shown.number}"), on("change", .Title(.Season)),
@@ -384,7 +642,8 @@ fn episode_facts(e: core.EpisodeInfo, left: str, next: bool) -> str needs { Page
     web.text.joined([.Some(web.format.day((e.aired ?? 0).to_f64())), .Some(left.clone()), if next { .Some("Up next") } else { .None }], " · ")
 }
 
-fn episode_row(a: App, id: str, e: core.EpisodeInfo, video: str, watched: Option<core.Watched>, next: bool) -> web.dom.Node needs { Page } {
+fn episode_row(a: App, title_id: core.TitleId, e: core.EpisodeInfo, video: str, watched: Option<core.Watched>, next: bool) -> web.dom.Node needs { Page } {
+    let id = title_id.text()
     let finished = false
     let left = ""
     let started: Option<f64> = .None
@@ -419,12 +678,22 @@ fn episode_row(a: App, id: str, e: core.EpisodeInfo, video: str, watched: Option
             say("p", "line-clamp-2 text-base text-pretty text-soft max-sm:col-span-full sm:col-start-2 sm:text-sm", overview)
         },
     ]
-    let row = "grid grid-cols-[--spacing(32)_minmax(0,1fr)] items-start gap-x-4 gap-y-2 rounded-lg p-2 sm:grid-cols-[--spacing(44)_minmax(0,1fr)]"
-    box("li", "", [
-        if e.has_aired {
-            link(web.route.play(video, .None), web.text.glue([row, " hover:bg-white/5"]), [set_if(next, "aria-current", "true")], kids)
-        } else {
-            el("div", web.text.glue([row, " opacity-50"]), [set("aria-disabled", "true"), set("title", "This episode has not aired")], kids)
-        },
-    ])
+    let row = "grid min-w-0 flex-1 grid-cols-[--spacing(32)_minmax(0,1fr)] items-start gap-x-4 gap-y-2 rounded-lg p-2 sm:grid-cols-[--spacing(44)_minmax(0,1fr)]"
+    if e.has_aired {
+        let eff = effective_source(a, .Some(e.episode))
+        let dl_key = web.text.glue(["video:", video])
+        let job = video_job(a, title_id, .Some(e.episode), eff)
+        let actions = div("flex shrink-0 items-center gap-1 pr-2 whitespace-nowrap", [
+            press(button_class(.Quiet, .Small), .Title(.OpenSources { video: .Some(video.clone()) }), [set("title", web.text.glue(["View sources for ", web.words.episode_code(e.episode)]))], [txt("Sources")]),
+            download_control(a, dl_key, video.clone(), eff, false, .None, job, .Small, "Download"),
+        ])
+        box("li", "flex items-center gap-2 rounded-lg hover:bg-white/5", [
+            link(web.route.play(video, eff), row, [set_if(next, "aria-current", "true")], kids),
+            actions,
+        ])
+    } else {
+        box("li", "", [
+            el("div", web.text.glue([row, " opacity-50"]), [set("aria-disabled", "true"), set("title", "This episode has not aired")], kids),
+        ])
+    }
 }

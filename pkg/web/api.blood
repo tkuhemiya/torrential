@@ -250,6 +250,45 @@ pub fn PlayTitle.wire(p: PlayTitle) -> str needs { web.js.Js } {
     w.done()
 }
 
+@derive(Eq, Show)
+pub struct TitleDownload {
+    pub video: str
+    pub source: Option<str> = .None
+    pub whole: bool = false
+    pub span: Option<str> = .None
+    pub viewer: Option<Viewer> = .None
+}
+
+pub fn TitleDownload.wire(d: TitleDownload) -> str needs { web.js.Js } {
+    let w = web.wire.Writer.new()
+    w.text("video", d.video)
+    w.known_text("source", d.source)
+    if d.whole { w.flag("whole", true) }
+    w.known_text("span", d.span)
+    if d.viewer is .Some(v) {
+        let screen = web.wire.Writer.new()
+        screen.count("width", v.width)
+        screen.count("height", v.height)
+        screen.number("scale", v.scale)
+        screen.text("playback", web.playback_word(v.playback))
+        if v.decoders is .Some(dec) {
+            let each = web.wire.Writer.new()
+            each.text("h264", web.decoding_word(dec.h264))
+            each.text("hevc", web.decoding_word(dec.hevc))
+            each.text("av1", web.decoding_word(dec.av1))
+            screen.raw("decoders", each.done())
+        }
+        w.raw("viewer", screen.done())
+    }
+    w.done()
+}
+
+@derive(Eq, Show)
+pub struct TitleDownloaded {
+    pub job: core.Job
+    pub release: Option<core.ReleaseId> = .None
+}
+
 /// One line of a title play's stream. The last is `Playing` or `Failed`.
 @derive(Eq, Show, core.Wire) @core.Wire(tag: "type", rename_all: "snake_case")
 pub enum PlayMessage {

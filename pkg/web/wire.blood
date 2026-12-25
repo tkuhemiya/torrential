@@ -134,6 +134,7 @@ fn number(text: str) -> f64 needs { web.js.Js } {
 fn Reader.item(r: Reader, v: u32) -> Item { if v == NOWHERE { Item { kind: .Null } } else { r.items[v.to_u64()] } }
 pub fn Reader.kind(r: Reader, v: u32) -> Kind { r.item(v).kind }
 pub fn Reader.there(r: Reader, v: u32) -> bool { r.item(v).kind != Kind.Null }
+pub fn Reader.has_member(r: Reader, v: u32, name: str) -> bool { r.member(v, name) != NOWHERE }
 
 /// The values in a list or an object, in order.
 pub fn Reader.kids(r: Reader, v: u32) -> Vec<u32> {
@@ -674,6 +675,11 @@ impl Wire for web.api.OnlineSubtitles {
     fn of(mut r: Reader, v: u32) -> web.api.OnlineSubtitles { web.api.OnlineSubtitles { title: maybe(mut r, v, "title"), subtitles: need(mut r, v, "subtitles"), hashed: need(mut r, v, "hashed") } }
 }
 impl Wire for web.api.FilePieces { fn of(mut r: Reader, v: u32) -> web.api.FilePieces { web.api.FilePieces { pieces: need(mut r, v, "pieces") } } }
+impl Wire for web.api.TitleDownloaded {
+    fn of(mut r: Reader, v: u32) -> web.api.TitleDownloaded {
+        web.api.TitleDownloaded { job: need(mut r, v, "job"), release: maybe(mut r, v, "release") }
+    }
+}
 impl Wire for web.api.PlayMessage {
     fn of(mut r: Reader, v: u32) -> web.api.PlayMessage {
         match r.words(r.member(v, "type")) {

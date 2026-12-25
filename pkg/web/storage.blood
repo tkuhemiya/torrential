@@ -77,8 +77,8 @@ pub struct Preferences {
     pub volume: f64 = 1.0
     pub muted: bool = false
     pub speed: f64 = 1.0
-    /// An ISO 639-1 code such as `en`, or None for subtitles off.
-    pub subtitles: Option<str> = .None
+    /// An ISO 639-1 code such as `en`, or None for subtitles off. Defaults to English until turned off.
+    pub subtitles: Option<str> = .Some("en")
     @std.Json(rename: "subtitleStyle") pub style: SubtitleStyle = SubtitleStyle {}
     /// The time readout counts down to the end instead of showing the length.
     @std.Json(rename: "showRemaining") pub show_remaining: bool = false
@@ -87,6 +87,7 @@ pub struct Preferences {
 const POSITIONS: str = "torrential:positions"
 const PREFERENCES: str = "torrential:preferences"
 const OFFSETS: str = "torrential:subtitle-offsets"
+const SOURCES: str = "torrential:chosen-sources"
 const KEPT: u64 = 200
 
 fn all_positions() -> Vec<(str, Position)> needs { web.js.Js } {
@@ -142,6 +143,7 @@ fn preferences_of(text: str) -> Preferences needs { web.js.Js } {
     p.show_remaining = r.yes(r.member(0, "showRemaining"))
     let subtitles = r.member(0, "subtitles")
     if r.kind(subtitles) == web.wire.Kind.Text { p.subtitles = .Some(r.words(subtitles)) }
+    else if r.has_member(0, "subtitles") { p.subtitles = .None }
     let style = r.member(0, "subtitleStyle")
     p.style.scale = r.float(r.member(style, "scale")) ?? p.style.scale
     p.style.lift = r.float(r.member(style, "lift")) ?? p.style.lift
@@ -187,4 +189,48 @@ pub fn save_subtitle_offset(id: str, file: u32, track: str, seconds: f64) needs 
     let w = web.wire.Writer.new()
     for i in std.num.max<u64>(all.len(), KEPT) - KEPT..all.len() { w.number(all[i].0, all[i].1) }
     put(OFFSETS, w.done())
+}
+
+/// A source the person selected for a film or series, kept per title ID.
+@derive(Eq, Show)
+pub struct ChosenSource {
+    pub id: str
+    pub name: str
+    pub span: Option<str> = .None
+}
+
+fn chosen_of(r: web.wire.Reader, v: u32) -> Option<ChosenSource> {
+    let id = r.words(r.member(v, "id"))
+    let name = r.words(r.member(v, "name"))
+    if id.is_empty() || name.is_empty() { return .None }
+    let s = r.member(v, "span")
+    let span: Option<str> = if r.kind(s) == web.wire.Kind.Text { .Some(r.words(s)) } else { .None }
+    .Some(ChosenSource { id, name, span })
+}
+
+fn ChosenSource.wire(c: ChosenSource) -> str {
+    let w = web.wire.Writer.new()
+    w.text("id", c.id)
+    w.text("name", c.name)
+    w.known_text("span", c.span)
+    w.done()
+}
+
+pub fn chosen_source(title_id: str) -> Option<ChosenSource> needs { web.js.Js } {
+    let r = read(SOURCES)
+    let v = r.member(0, title_id)
+    if r.there(v) { chosen_of(r, v) } else { .None }
+}
+
+pub fn save_chosen_source(title_id: str, chosen: Option<ChosenSource>) needs { web.js.Js } {
+    let r = read(SOURCES)
+    let all: Vec<(str, ChosenSource)> = []
+    for v in r.kids(0) {
+        let key = r.name(v)
+        if key != title_id { if chosen_of(r, v) is .Some(c) { all.push((key, c)) } }
+    }
+    if chosen is .Some(c) { all.push((title_id.clone(), c.clone())) }
+    let w = web.wire.Writer.new()
+    for i in std.num.max<u64>(all.len(), KEPT) - KEPT..all.len() { w.raw(all[i].0, all[i].1.wire()) }
+    put(SOURCES, w.done())
 }
