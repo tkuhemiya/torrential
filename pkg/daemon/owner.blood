@@ -396,7 +396,7 @@ fn Owner.folders(mut o: Owner, command: Command) -> Vec<str> needs { std.sys.Fs 
         .Get { get, .. } => {
             let id = o.existing(get.source)
             let out = o.dir_of(id)
-            out.push(o.folder_or_default(get.dir))
+            out.push(if get.in_plays { o.config.plays.root.clone() } else { o.folder_or_default(get.dir) })
             out
         },
         .Play { play, .. } => {
@@ -634,12 +634,55 @@ fn Owner.space(mut o: Owner, dir: str) -> Option<Space> needs { std.sys.Clock } 
 
 /// `get` as a person runs it, which makes a download under test theirs.
 fn Owner.get_by_hand(mut o: Owner, get: GetCommand) -> core.GetReply needs { host.FolderCalls, Owning } fails { core.Error } {
-    let reply = o.get(get, .None, .Folder)?
-    if !get.dry_run {
-        o.adopt([reply.job.id])
-        o.keep_play(reply.job.id)?
+    let linked: Option<Linked> = match get.title { .Some(link) => .Some(Linked { link: link.clone(), played: true }), .None => .None }
+    let reply: core.GetReply = if get.in_plays {
+        let id: core.TorrentId = match get.source {
+            .Download(id) => id,
+            .Magnet(m) => o.find_job(m.info_hash)? ?? m.info_hash.id(),
+            .Torrent { metainfo, .. } => o.find_job(metainfo.info_hash)? ?? metainfo.info_hash.id(),
+        }
+        if o.has(id) {
+            o.get(get, linked, .Folder)?
+        } else {
+            let (dir, home) = o.destination(id, .Plays)?
+            let g = GetCommand { dir: dir.clone(), ..get.clone() }
+            match (try o.get(g, linked, home)) {
+                .Ok(r) => r,
+                .Err(e) => {
+                    if dir is .Some(d) { o.deleter.unmake_play(d) }
+                    fail e
+                },
+            }
+        }
+    } else {
+        o.get(get, linked, .Folder)?
     }
-    reply
+    if !get.dry_run {
+        let id = reply.job.id
+        o.adopt([id])
+        o.keep_play(id)?
+        if get.in_plays && o.at(id) is .Some(i) {
+            if get.files.is_empty() && !(o.jobs[i].record.selection is .All) {
+                o.store.set_selection(id, .All)?
+                o.jobs[i].record.selection = .All
+                if o.jobs[i].metainfo is .Some(m) && o.jobs[i].observed.in_engine() {
+                    o.order(.Select { id, wanted: Vec.filled(m.files.len(), true) })
+                }
+                if o.jobs[i].record.intent is .Done { .. } {
+                    o.store.set_intent(id, .Running)?
+                    o.jobs[i].record.intent = .Running
+                }
+            }
+            if get.title is .Some(link) && o.jobs[i].record.title.is_none() {
+                o.store.link(id, link, daemon.log.now())?
+                o.jobs[i].record.title = .Some(Linked { link: link.clone(), played: true })
+            }
+            if o.jobs[i].record.intent is .Paused | .Failed { .. } { let _ = o.resume(.Some([id]))? }
+            o.schedule()
+            o.publish(id)
+        }
+    }
+    if !get.dry_run && o.has(reply.job.id) { core.GetReply { job: o.view(reply.job.id), ..reply } } else { reply }
 }
 
 /// Makes the downloads a person named in a command theirs. The plays testing one leave it as the person has it, whatever it

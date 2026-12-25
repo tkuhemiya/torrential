@@ -49,6 +49,10 @@ pub struct GetCommand {
     pub max_size: Option<u64> = .None
     pub setup_max_size: Option<u64> = .None
     pub dry_run: bool = false
+    /// Link this download to a film or series (used by web downloads).
+    pub title: Option<core.TitleLink> = .None
+    /// Store in its own folder under plays/ (kept by hand, never auto-paused or evicted) so multiple sources of one title never collide.
+    pub in_plays: bool = false
 }
 
 @derive(Eq, Show)

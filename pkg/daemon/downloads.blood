@@ -173,6 +173,13 @@ pub fn Ctx.get(c: Ctx, request: core.GetRequest) -> core.GetReply needs { Workin
     c.ask<core.GetReply>({ move reply => .Get { get: get.clone(), reply: move reply } })?
 }
 
+/// Starts downloading a whole source torrent into its own folder under plays/, kept by hand and linked to a title.
+pub fn Ctx.download_title_source(c: Ctx, source: Source, link: core.TitleLink) -> core.GetReply needs { Working } fails { core.Error } {
+    let setup_max_size = c.preferences().max_size
+    let get = GetCommand { source: source.clone(), setup_max_size, title: .Some(link.clone()), in_plays: true }
+    c.ask<core.GetReply>({ move reply => .Get { get: get.clone(), reply: move reply } })?
+}
+
 pub fn Ctx.play(c: Ctx, request: core.PlayRequest) -> core.PlayReply needs { Working } fails { core.Error } {
     c.while_open<core.PlayReply>({ => try c.play_open(request) })?
 }

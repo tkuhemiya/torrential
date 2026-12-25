@@ -30,6 +30,8 @@ pub struct PlayTitle {
     /// Where its download goes. A title played into the plays folder downloads in playing order to be watched; one played into a
     /// folder downloads as `get` downloads, to be kept.
     pub to: daemon.Destination = .Plays
+    /// Keep the download by hand (do not auto-pause or evict) even when stored in the plays folder.
+    pub keep: bool = false
 }
 
 @derive(Eq, Show)
@@ -343,7 +345,7 @@ fn test_source(ctx: daemon.Ctx, a: Trying, release: core.Release, asked: u64, ho
     let play = daemon.PlayCommand {
         source, to: a.ask.to.clone(), files, setup_max_size: ctx.preferences().max_size,
         title: .Some(daemon.TitlePlay { link: core.TitleLink { title: a.title.video.title.clone(), span, release: .Some(release.id) }, hold }),
-        finish: match a.ask.to { .Plays => .Stream, .Folder(_) => .Keep },
+        finish: if a.ask.keep { .Keep } else { match a.ask.to { .Plays => .Stream, .Folder(_) => .Keep } },
     }
     let job = match (try ctx.start(play)) {
         .Ok(started) => started.0.clone(),

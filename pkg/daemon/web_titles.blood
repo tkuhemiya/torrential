@@ -158,6 +158,61 @@ fn player(viewer: Option<core.Viewer>, playback: Option<core.Playback>, asker: d
     }
 }
 
+/// What `POST /api/title/download` takes.
+@derive(core.Wire)
+struct TitleDownload {
+    /// `tt0063350`, `tt0903747:3:5`, or a series for its next episode.
+    video: core.VideoRef
+    /// Download this specific release. Without it, picks the best ranked source.
+    source: Option<core.ReleaseId> = .None
+    /// When true with `source`, downloads the whole source torrent (e.g. an entire season pack).
+    whole: bool = false
+    /// Optional span of the source torrent, when known by the client.
+    span: Option<core.Span> = .None
+    /// The screen that asked and what its browser decodes.
+    viewer: Option<Measured> = .None
+    playback: Option<core.Playback> = .None
+}
+
+/// What `POST /api/title/download` answers.
+@derive(core.Wire)
+struct TitleDownloaded {
+    job: core.Job
+    @core.Wire(omit_empty: true) release: Option<core.ReleaseId> = .None
+}
+
+/// `POST /api/title/download`: starts downloading a film, an episode, or a whole source torrent and keeps it in Downloads.
+fn title_download(ctx: daemon.Ctx, request: daemon.http.Request, asker: daemon.devices.Asker) -> str needs { daemon.http.Serving } fails { core.Error } {
+    let asked = body<TitleDownload>(request)?
+    let viewer: Option<core.Viewer> = match asked.viewer { .Some(m) => .Some(m.viewer()?), .None => .None }
+    let pl = player(viewer, asked.playback, asker)
+    if asked.whole {
+        if asked.source is .Some(release_id) {
+            let source = ctx.resolve(.Prefix(release_id.text()), "get")?
+            let span: core.Span = asked.span ?? match asked.video.episode { .Some(e) => .Episode(e), .None => .Film }
+            if asked.span.is_none() {
+                if (try core.HexPrefix.parse(release_id.text())) is .Ok(prefix) {
+                    for found in daemon.Finder.find(prefix) {
+                        if found.id == release_id && found.span is .Some(s) {
+                            span = s
+                            break
+                        }
+                    }
+                }
+            }
+            let reply = ctx.download_title_source(source, core.TitleLink { title: asked.video.title.clone(), span, release: .Some(release_id) })?
+            return core.json.encode(TitleDownloaded { job: reply.job, release: .Some(release_id) })
+        }
+    }
+    let ask = daemon.titles.PlayTitle {
+        video: asked.video.clone(), pin: asked.source, player: pl, plays: core.Plays.browser(), to: .Plays, keep: true,
+    }
+    match daemon.titles.play(ctx, ask, { _ => {} }) {
+        .Played(p) => core.json.encode(TitleDownloaded { job: ctx.job(p.job)?, release: .Some(p.release.id) }),
+        .Failed { error, .. } => fail error,
+    }
+}
+
 /// What `POST /api/title/play` takes.
 @derive(core.Wire)
 struct TitleStart {
