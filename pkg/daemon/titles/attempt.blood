@@ -204,7 +204,6 @@ fn Walk.through(mut w: Walk, ctx: daemon.Ctx, ask: PlayTitle, report: |core.Atte
     for release in ctx.titles.line(healthy, a.title.video, [], ask.player, a.ffmpeg) {
         if release.failed.is_some() || !a.ask.may_try(release) || !ask.player.reuses(release.quality(), a.ffmpeg) { continue }
         if w.try_source(ctx, a, release, 1, report)? is .Some(played) { return played }
-        break
     }
     if waiting_for is .Some(interface) { fail unreachable(interface) }
     let query = query(a.title, ctx.preferences(), ask.player)?
@@ -351,6 +350,7 @@ fn test_source(ctx: daemon.Ctx, a: Trying, release: core.Release, asked: u64, ho
         .Ok(started) => started.0.clone(),
         .Err(error) => match error.code { .TooLarge | .DiskFull => fail .TooLarge { error }, _ => fail .Failed { error } },
     }
+    ctx.fetch_start(job.id, playable.video, video.size)
     ctx.fetch_end(job.id, playable.video, video.size)
 
     report(.Check { check: .FirstBytes })

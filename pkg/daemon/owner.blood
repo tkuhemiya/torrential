@@ -663,6 +663,19 @@ fn Owner.get_by_hand(mut o: Owner, get: GetCommand) -> core.GetReply needs { hos
         o.keep_play(id)?
         if get.in_plays && o.at(id) is .Some(i) {
             if get.files.is_empty() && !(o.jobs[i].record.selection is .All) {
+                if o.jobs[i].metainfo is .Some(m) {
+                    let dir = o.jobs[i].record.dir.clone()
+                    let plan = o.plan(m, .All, dir)?
+                    daemon.admission.check_size(plan.selected_size, o.jobs[i].record.cap, .None)?
+                    daemon.admission.check_conflicts(plan)?
+                    o.check_claims(id, m, dir, plan.wanted, .None)?
+                    let needed = plan.needed(o.jobs[i].verified())
+                    let space = plan.space
+                    o.make_room_for(id, needed)
+                    space = o.space(dir) ?? plan.space
+                    let others = o.others_remaining(space.device, id)
+                    daemon.admission.check_disk(o.reclaimable(space), needed, others)?
+                }
                 o.store.set_selection(id, .All)?
                 o.jobs[i].record.selection = .All
                 if o.jobs[i].metainfo is .Some(m) && o.jobs[i].observed.in_engine() {
@@ -673,9 +686,16 @@ fn Owner.get_by_hand(mut o: Owner, get: GetCommand) -> core.GetReply needs { hos
                     o.jobs[i].record.intent = .Running
                 }
             }
-            if get.title is .Some(link) && o.jobs[i].record.title.is_none() {
-                o.store.link(id, link, daemon.log.now())?
-                o.jobs[i].record.title = .Some(Linked { link: link.clone(), played: true })
+            if get.title is .Some(link) {
+                let widen = match o.jobs[i].record.title {
+                    .None => true,
+                    .Some(prev) => prev.link.title == link.title && link.span > prev.link.span,
+                }
+                if widen {
+                    o.store.link(id, link, daemon.log.now())?
+                    o.store.played(id)?
+                    o.jobs[i].record.title = .Some(Linked { link: link.clone(), played: true })
+                }
             }
             if o.jobs[i].record.intent is .Paused | .Failed { .. } { let _ = o.resume(.Some([id]))? }
             o.schedule()

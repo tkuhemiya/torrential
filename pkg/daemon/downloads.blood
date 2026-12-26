@@ -349,8 +349,19 @@ pub fn Ctx.begin(c: Ctx, source: Source, playable: daemon.playback.Playable, dea
     for s in playable.subtitles { files.push(s) }
     let (job, _) = c.start(PlayCommand { source: source.clone(), to: .Plays, files, setup_max_size: c.preferences().max_size, finish: .Stream })?
     let info = c.metadata(.Job(job.id), deadline)?
-    c.fetch_end(job.id, playable.video, info.metainfo.files[playable.video.to_u64()].size)
+    let size = info.metainfo.files[playable.video.to_u64()].size
+    c.fetch_start(job.id, playable.video, size)
+    c.fetch_end(job.id, playable.video, size)
     (job, info)
+}
+
+/// Asks the engine for the start of file `index` of a download that starts playing, so an episode
+/// inside a downloading season pack prioritizes its first bytes ahead of earlier files in sequential order.
+pub fn Ctx.fetch_start(c: Ctx, id: core.TorrentId, index: u32, size: u64) {
+    let length = std.num.min<u64>(size, daemon.playback.RUNTIME_BYTES)
+    if length > 0 {
+        c.hub.with { h => h.order(.WantRange { id, file: index, offset: 0, length }) }
+    }
 }
 
 /// Asks the engine for the end of file `index` of a download that starts playing. A player, and ffprobe, read the file's index
